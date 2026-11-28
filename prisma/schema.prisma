@@ -1,0 +1,796 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserRole {
+  ADMIN
+  FACULTY
+  STUDENT
+  ACCOUNTANT
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum StudentStatus {
+  ACTIVE
+  ON_LEAVE
+  GRADUATED
+  SUSPENDED
+  DROPPED
+}
+
+enum AttendanceMode {
+  DAILY
+  SUBJECT_WISE
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  LATE
+  EXCUSED
+}
+
+enum DayOfWeek {
+  MONDAY
+  TUESDAY
+  WEDNESDAY
+  THURSDAY
+  FRIDAY
+  SATURDAY
+}
+
+enum AssignmentStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+}
+
+enum SubmissionStatus {
+  SUBMITTED
+  LATE
+  GRADED
+  RESUBMIT_REQUESTED
+}
+
+enum ExamType {
+  QUIZ
+  MIDTERM
+  FINAL
+  PRACTICAL
+  INTERNAL
+}
+
+enum InvoiceStatus {
+  PENDING
+  PARTIAL
+  PAID
+  OVERDUE
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  CARD
+  UPI
+  CHEQUE
+  ONLINE
+}
+
+enum NoticePriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+// ============================================================================
+// IDENTITY, AUTHENTICATION & AUDIT
+// ============================================================================
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  firstName    String
+  lastName     String
+  phone        String?
+  avatarUrl    String?
+  role         UserRole
+  isActive     Boolean   @default(true)
+  tokenVersion Int       @default(0)
+  lastLoginAt  DateTime?
+  deletedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  refreshTokens    RefreshToken[]
+  auditLogs        AuditLog[]      @relation("AuditActor")
+  studentProfile   StudentProfile?
+  facultyProfile   FacultyProfile?
+  createdInvoices  FeeInvoice[]    @relation("InvoiceCreatedBy")
+  recordedPayments FeePayment[]    @relation("PaymentRecordedBy")
+  publishedNotices Notice[]        @relation("NoticePublisher")
+
+  @@index([role, isActive])
+  @@index([deletedAt])
+  @@index([createdAt])
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String
+  expiresAt DateTime
+  revokedAt DateTime?
+  userAgent String?
+  ipAddress String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String
+  metadata   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  actor User? @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+model SequenceCounter {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  lastValue Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ============================================================================
+// ACADEMIC STRUCTURE (DEPARTMENTS, COURSES, SUBJECTS, SECTIONS)
+// ============================================================================
+
+model AcademicYear {
+  id        String   @id @default(cuid())
+  name      String   @unique // e.g., "2026-2027"
+  startDate DateTime
+  endDate   DateTime
+  isCurrent Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  sections           Section[]
+  students           StudentProfile[]
+  facultyAssignments FacultySubjectAssignment[]
+  timetableSlots     TimetableSlot[]
+  attendanceSessions AttendanceSession[]
+  assignments        Assignment[]
+  exams              Exam[]
+  feeStructures      FeeStructure[]
+  feeInvoices        FeeInvoice[]
+
+  @@index([isCurrent])
+}
+
+model Department {
+  id            String   @id @default(cuid())
+  code          String   @unique // e.g., "CS", "MATH"
+  name          String   @unique
+  description   String?
+  headFacultyId String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  headFaculty    FacultyProfile?  @relation("DepartmentHead", fields: [headFacultyId], references: [id], onDelete: SetNull)
+  facultyMembers FacultyProfile[] @relation("FacultyDepartment")
+  courses        Course[]
+  subjects       Subject[]
+
+  @@index([headFacultyId])
+}
+
+model Course {
+  id             String   @id @default(cuid())
+  code           String   @unique // e.g., "BSCS"
+  name           String
+  departmentId   String
+  totalSemesters Int      @default(8)
+  description    String?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  department     Department       @relation(fields: [departmentId], references: [id])
+  courseSubjects CourseSubject[]
+  sections       Section[]
+  students       StudentProfile[]
+  exams          Exam[]
+  feeStructures  FeeStructure[]
+  notices        Notice[]
+
+  @@index([departmentId])
+  @@index([isActive])
+}
+
+model Subject {
+  id           String   @id @default(cuid())
+  code         String   @unique // e.g., "CS101"
+  name         String
+  departmentId String
+  credits      Int      @default(3)
+  maxMarks     Int      @default(100)
+  passingMarks Int      @default(40)
+  isElective   Boolean  @default(false)
+  description  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  department         Department                 @relation(fields: [departmentId], references: [id])
+  courseSubjects     CourseSubject[]
+  facultyAssignments FacultySubjectAssignment[]
+  timetableSlots     TimetableSlot[]
+  attendanceSessions AttendanceSession[]
+  assignments        Assignment[]
+  studyMaterials     StudyMaterial[]
+  examSchedules      ExamSchedule[]
+
+  @@index([departmentId])
+}
+
+model CourseSubject {
+  id          String   @id @default(cuid())
+  courseId    String
+  subjectId   String
+  semester    Int      @default(1)
+  isMandatory Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  course  Course  @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  subject Subject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  @@unique([courseId, subjectId, semester])
+  @@index([courseId, semester])
+  @@index([subjectId])
+}
+
+model Section {
+  id             String   @id @default(cuid())
+  code           String   @unique // e.g., "2026-BSCS-S1-A"
+  name           String   // e.g., "Section A"
+  courseId       String
+  academicYearId String
+  semester       Int      @default(1)
+  capacity       Int      @default(60)
+  roomNumber     String?
+  classTeacherId String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  course             Course                     @relation(fields: [courseId], references: [id])
+  academicYear       AcademicYear               @relation(fields: [academicYearId], references: [id])
+  classTeacher       FacultyProfile?            @relation("SectionClassTeacher", fields: [classTeacherId], references: [id], onDelete: SetNull)
+  students           StudentProfile[]
+  facultyAssignments FacultySubjectAssignment[]
+  timetableSlots     TimetableSlot[]
+  attendanceSessions AttendanceSession[]
+  assignments        Assignment[]
+  studyMaterials     StudyMaterial[]
+
+  @@unique([courseId, academicYearId, semester, name])
+  @@index([courseId])
+  @@index([academicYearId])
+  @@index([classTeacherId])
+}
+
+// ============================================================================
+// STUDENT INFORMATION SYSTEM (SIS) & FACULTY PROFILES
+// ============================================================================
+
+model FacultyProfile {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  employeeCode   String   @unique // e.g., "FAC-2026-0001"
+  departmentId   String
+  designation    String   // e.g., "Assistant Professor"
+  qualification  String?
+  specialization String?
+  joiningDate    DateTime @default(now())
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user                 User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department           Department                 @relation("FacultyDepartment", fields: [departmentId], references: [id])
+  headedDepartments    Department[]               @relation("DepartmentHead")
+  classTeacherSections Section[]                  @relation("SectionClassTeacher")
+  subjectAssignments   FacultySubjectAssignment[]
+  timetableSlots       TimetableSlot[]
+  attendanceSessions   AttendanceSession[]
+  assignments          Assignment[]
+  studyMaterials       StudyMaterial[]
+  gradedSubmissions    AssignmentSubmission[]     @relation("SubmissionGrader")
+  enteredExamMarks     ExamMark[]                 @relation("MarkEnteredBy")
+
+  @@index([departmentId])
+}
+
+model StudentProfile {
+  id               String        @id @default(cuid())
+  userId           String        @unique
+  enrollmentNumber String        @unique // Auto-generated e.g., "ENR-2026-0001"
+  rollNumber       String        @unique // Auto-generated e.g., "BSCS26A-001"
+  courseId         String
+  sectionId        String?
+  academicYearId   String
+  currentSemester  Int           @default(1)
+  admissionDate    DateTime      @default(now())
+  dateOfBirth      DateTime      @db.Date
+  gender           Gender
+  bloodGroup       String?
+  address          String?
+  city             String?
+  state            String?
+  postalCode       String?
+  guardianName     String
+  guardianRelation String
+  guardianPhone    String
+  guardianEmail    String?
+  emergencyContact String?
+  status           StudentStatus @default(ACTIVE)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  user              User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course            Course                 @relation(fields: [courseId], references: [id])
+  section           Section?               @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  academicYear      AcademicYear           @relation(fields: [academicYearId], references: [id])
+  attendanceRecords AttendanceRecord[]
+  submissions       AssignmentSubmission[]
+  examMarks         ExamMark[]
+  feeInvoices       FeeInvoice[]
+  feePayments       FeePayment[]
+
+  @@index([courseId, currentSemester])
+  @@index([sectionId])
+  @@index([academicYearId])
+  @@index([status])
+}
+
+model FacultySubjectAssignment {
+  id             String   @id @default(cuid())
+  facultyId      String
+  sectionId      String
+  subjectId      String
+  academicYearId String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  faculty      FacultyProfile @relation(fields: [facultyId], references: [id], onDelete: Cascade)
+  section      Section        @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  subject      Subject        @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  academicYear AcademicYear   @relation(fields: [academicYearId], references: [id])
+
+  @@unique([facultyId, sectionId, subjectId, academicYearId])
+  @@index([sectionId, subjectId])
+  @@index([facultyId, academicYearId])
+}
+
+// ============================================================================
+// ATTENDANCE MANAGEMENT
+// ============================================================================
+
+model AttendanceSession {
+  id             String         @id @default(cuid())
+  sessionKey     String         @unique // Deterministic key: "${sectionId}:${YYYY-MM-DD}:${subjectId|DAILY}"
+  sectionId      String
+  subjectId      String?
+  facultyId      String
+  academicYearId String
+  date           DateTime       @db.Date
+  mode           AttendanceMode @default(SUBJECT_WISE)
+  topicCovered   String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  section      Section            @relation(fields: [sectionId], references: [id])
+  subject      Subject?           @relation(fields: [subjectId], references: [id])
+  faculty      FacultyProfile     @relation(fields: [facultyId], references: [id])
+  academicYear AcademicYear       @relation(fields: [academicYearId], references: [id])
+  records      AttendanceRecord[]
+
+  @@index([sectionId, date])
+  @@index([subjectId, date])
+  @@index([facultyId, date])
+  @@index([academicYearId])
+}
+
+model AttendanceRecord {
+  id        String           @id @default(cuid())
+  sessionId String
+  studentId String
+  status    AttendanceStatus
+  remarks   String?
+  markedAt  DateTime         @default(now())
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  session AttendanceSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  student StudentProfile    @relation(fields: [studentId], references: [id])
+
+  @@unique([sessionId, studentId])
+  @@index([studentId, status])
+  @@index([sessionId])
+}
+
+// ============================================================================
+// TIMETABLE, ASSIGNMENTS & STUDY MATERIALS
+// ============================================================================
+
+model TimetableSlot {
+  id             String    @id @default(cuid())
+  sectionId      String
+  subjectId      String
+  facultyId      String
+  academicYearId String
+  dayOfWeek      DayOfWeek
+  startTime      String    // 24h "HH:mm" e.g., "09:00"
+  endTime        String    // 24h "HH:mm" e.g., "10:00"
+  roomNumber     String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  section      Section        @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  subject      Subject        @relation(fields: [subjectId], references: [id])
+  faculty      FacultyProfile @relation(fields: [facultyId], references: [id])
+  academicYear AcademicYear   @relation(fields: [academicYearId], references: [id])
+
+  @@unique([sectionId, dayOfWeek, startTime, academicYearId])
+  @@index([sectionId, dayOfWeek])
+  @@index([facultyId, dayOfWeek])
+  @@index([academicYearId])
+}
+
+model Assignment {
+  id             String           @id @default(cuid())
+  title          String
+  description    String
+  sectionId      String
+  subjectId      String
+  facultyId      String
+  academicYearId String
+  dueDate        DateTime
+  maxScore       Int              @default(100)
+  attachmentUrl  String?
+  attachmentName String?
+  status         AssignmentStatus @default(PUBLISHED)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  section      Section                @relation(fields: [sectionId], references: [id])
+  subject      Subject                @relation(fields: [subjectId], references: [id])
+  faculty      FacultyProfile         @relation(fields: [facultyId], references: [id])
+  academicYear AcademicYear           @relation(fields: [academicYearId], references: [id])
+  submissions  AssignmentSubmission[]
+
+  @@index([sectionId, status])
+  @@index([subjectId])
+  @@index([facultyId])
+  @@index([dueDate])
+}
+
+model AssignmentSubmission {
+  id             String           @id @default(cuid())
+  assignmentId   String
+  studentId      String
+  submissionText String?
+  attachmentUrl  String?
+  attachmentName String?
+  submittedAt    DateTime         @default(now())
+  score          Float?
+  feedback       String?
+  gradedAt       DateTime?
+  gradedById     String?
+  status         SubmissionStatus @default(SUBMITTED)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  assignment Assignment      @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  student    StudentProfile  @relation(fields: [studentId], references: [id])
+  gradedBy   FacultyProfile? @relation("SubmissionGrader", fields: [gradedById], references: [id], onDelete: SetNull)
+
+  @@unique([assignmentId, studentId])
+  @@index([studentId, status])
+  @@index([gradedById])
+}
+
+model StudyMaterial {
+  id            String   @id @default(cuid())
+  title         String
+  description   String?
+  sectionId     String?
+  subjectId     String
+  facultyId     String
+  fileUrl       String
+  fileName      String
+  fileType      String
+  fileSizeBytes Int?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  section Section?       @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  subject Subject        @relation(fields: [subjectId], references: [id])
+  faculty FacultyProfile @relation(fields: [facultyId], references: [id])
+
+  @@index([subjectId])
+  @@index([sectionId])
+  @@index([facultyId])
+}
+
+// ============================================================================
+// EXAMINATIONS & GRADING
+// ============================================================================
+
+model GradingScale {
+  id            String   @id @default(cuid())
+  gradeLetter   String   @unique // e.g., "A+", "A", "B+"
+  minPercentage Float
+  maxPercentage Float
+  gradePoint    Float
+  description   String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([minPercentage, maxPercentage])
+}
+
+model Exam {
+  id             String   @id @default(cuid())
+  name           String   // e.g., "Mid-Term Examination Fall 2026"
+  examType       ExamType
+  academicYearId String
+  courseId       String
+  semester       Int      @default(1)
+  startDate      DateTime @db.Date
+  endDate        DateTime @db.Date
+  isPublished    Boolean  @default(false)
+  description    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  academicYear AcademicYear   @relation(fields: [academicYearId], references: [id])
+  course       Course         @relation(fields: [courseId], references: [id])
+  schedules    ExamSchedule[]
+
+  @@index([academicYearId, courseId, semester])
+  @@index([isPublished])
+}
+
+model ExamSchedule {
+  id           String   @id @default(cuid())
+  examId       String
+  subjectId    String
+  examDate     DateTime @db.Date
+  startTime    String   // 24h "HH:mm"
+  endTime      String   // 24h "HH:mm"
+  roomNumber   String?
+  maxMarks     Float    @default(100)
+  passingMarks Float    @default(40)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  exam    Exam       @relation(fields: [examId], references: [id], onDelete: Cascade)
+  subject Subject    @relation(fields: [subjectId], references: [id])
+  marks   ExamMark[]
+
+  @@unique([examId, subjectId])
+  @@index([examDate])
+  @@index([subjectId])
+}
+
+model ExamMark {
+  id             String   @id @default(cuid())
+  examScheduleId String
+  studentId      String
+  enteredById    String
+  marksObtained  Float?
+  isAbsent       Boolean  @default(false)
+  gradeLetter    String?
+  gradePoint     Float?
+  remarks        String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  examSchedule ExamSchedule   @relation(fields: [examScheduleId], references: [id], onDelete: Cascade)
+  student      StudentProfile @relation(fields: [studentId], references: [id])
+  enteredBy    FacultyProfile @relation("MarkEnteredBy", fields: [enteredById], references: [id])
+
+  @@unique([examScheduleId, studentId])
+  @@index([studentId])
+  @@index([enteredById])
+}
+
+// ============================================================================
+// FEE & FINANCE MANAGEMENT
+// ============================================================================
+
+model FeeHead {
+  id          String   @id @default(cuid())
+  code        String   @unique // e.g., "TUITION", "LAB", "TRANSPORT"
+  name        String   @unique
+  description String?
+  isRecurring Boolean  @default(true)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  structureItems FeeStructureItem[]
+  invoiceItems   FeeInvoiceItem[]
+
+  @@index([isActive])
+}
+
+model FeeStructure {
+  id             String   @id @default(cuid())
+  name           String
+  courseId       String
+  academicYearId String
+  semester       Int      @default(1)
+  dueDate        DateTime @db.Date
+  lateFeePerDay  Decimal  @default(0) @db.Decimal(10, 2)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  course       Course             @relation(fields: [courseId], references: [id])
+  academicYear AcademicYear       @relation(fields: [academicYearId], references: [id])
+  items        FeeStructureItem[]
+  invoices     FeeInvoice[]
+
+  @@unique([courseId, academicYearId, semester])
+  @@index([academicYearId])
+  @@index([isActive])
+}
+
+model FeeStructureItem {
+  id             String   @id @default(cuid())
+  feeStructureId String
+  feeHeadId      String
+  amount         Decimal  @db.Decimal(12, 2)
+  isOptional     Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  feeStructure FeeStructure @relation(fields: [feeStructureId], references: [id], onDelete: Cascade)
+  feeHead      FeeHead      @relation(fields: [feeHeadId], references: [id])
+
+  @@unique([feeStructureId, feeHeadId])
+  @@index([feeHeadId])
+}
+
+model FeeInvoice {
+  id             String        @id @default(cuid())
+  invoiceNumber  String        @unique // Auto-generated e.g., "INV-2026-0001"
+  studentId      String
+  feeStructureId String?
+  academicYearId String
+  semester       Int           @default(1)
+  issueDate      DateTime      @default(now())
+  dueDate        DateTime      @db.Date
+  subtotalAmount Decimal       @db.Decimal(12, 2)
+  discountAmount Decimal       @default(0) @db.Decimal(12, 2)
+  lateFeeAmount  Decimal       @default(0) @db.Decimal(12, 2)
+  totalAmount    Decimal       @db.Decimal(12, 2)
+  paidAmount     Decimal       @default(0) @db.Decimal(12, 2)
+  status         InvoiceStatus @default(PENDING)
+  notes          String?
+  createdById    String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  student      StudentProfile   @relation(fields: [studentId], references: [id])
+  feeStructure FeeStructure?    @relation(fields: [feeStructureId], references: [id], onDelete: SetNull)
+  academicYear AcademicYear     @relation(fields: [academicYearId], references: [id])
+  createdBy    User?            @relation("InvoiceCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  items        FeeInvoiceItem[]
+  payments     FeePayment[]
+
+  @@index([studentId, status])
+  @@index([status, dueDate])
+  @@index([academicYearId])
+  @@index([feeStructureId])
+}
+
+model FeeInvoiceItem {
+  id        String   @id @default(cuid())
+  invoiceId String
+  feeHeadId String?
+  label     String
+  amount    Decimal  @db.Decimal(12, 2)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  invoice FeeInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  feeHead FeeHead?   @relation(fields: [feeHeadId], references: [id], onDelete: SetNull)
+
+  @@index([invoiceId])
+  @@index([feeHeadId])
+}
+
+model FeePayment {
+  id             String        @id @default(cuid())
+  receiptNumber  String        @unique // Auto-generated e.g., "RCP-2026-0001"
+  invoiceId      String
+  studentId      String
+  amount         Decimal       @db.Decimal(12, 2)
+  paymentMethod  PaymentMethod
+  transactionRef String?
+  paymentDate    DateTime      @default(now())
+  recordedById   String
+  remarks        String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  invoice    FeeInvoice     @relation(fields: [invoiceId], references: [id])
+  student    StudentProfile @relation(fields: [studentId], references: [id])
+  recordedBy User           @relation("PaymentRecordedBy", fields: [recordedById], references: [id])
+
+  @@index([invoiceId])
+  @@index([studentId, paymentDate])
+  @@index([recordedById])
+}
+
+// ============================================================================
+// NOTICE BOARD
+// ============================================================================
+
+model Notice {
+  id             String         @id @default(cuid())
+  title          String
+  content        String
+  priority       NoticePriority @default(NORMAL)
+  targetRoles    UserRole[]
+  targetCourseId String?
+  publishedById  String
+  isPinned       Boolean        @default(false)
+  publishedAt    DateTime       @default(now())
+  expiresAt      DateTime?
+  isActive       Boolean        @default(true)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  targetCourse Course? @relation(fields: [targetCourseId], references: [id], onDelete: SetNull)
+  publishedBy  User    @relation("NoticePublisher", fields: [publishedById], references: [id])
+
+  @@index([isActive, publishedAt])
+  @@index([isPinned, priority])
+  @@index([targetCourseId])
+  @@index([publishedById])
+}
